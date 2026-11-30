@@ -23,7 +23,7 @@
     },
     "android": {
       "package": "app.daftar.notes",
-      "versionCode": 3,
+      "versionCode": 4,
       "adaptiveIcon": {
         "backgroundColor": "#F7F2E6",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
