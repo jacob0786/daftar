@@ -18,9 +18,9 @@ import { setPref } from '@/lib/prefs';
 import { hasBiometrics } from '@/lib/secure';
 import { shareTextFile } from '@/lib/share';
 import { checkForUpdate, restartIntoUpdate, updatesEnabled, versionLabel } from '@/lib/updates';
-import { isUnlocked, isVaultSetUp, lockNow, onVaultChange, setUpVault, unlockWithBiometrics, unlockWithPassphrase } from '@/lib/vault';
+import { changePassphrase, isUnlocked, isVaultSetUp, lockNow, onVaultChange, setUpVault, unlockWithBiometrics, unlockWithPassphrase } from '@/lib/vault';
 import { syncInBackground } from '@/sync/scheduler';
-import { clearCredentials, getCredentials, saveCredentials, testConnection } from '@/sync/turso';
+import { clearCredentials, getCredentials, saveCredentials, syncNow, testConnection } from '@/sync/turso';
 import { ACCENT_LIST, COLOR_NAMES, space, type, useTheme } from '@/theme';
 
 type Msg = { ok: boolean; text: string } | null;
@@ -37,6 +37,7 @@ export default function SettingsScreen() {
   const [lockMsg, setLockMsg] = useState<Msg>(null);
   const [deriving, setDeriving] = useState(false);
   const [usePass, setUsePass] = useState(false);
+  const [changing, setChanging] = useState(false); // the "change passphrase" boxes are open
   const refreshVault = async () => setVault(!(await isVaultSetUp()) ? 'none' : isUnlocked() ? 'unlocked' : 'locked');
   useEffect(() => {
     refreshVault();
@@ -94,12 +95,50 @@ export default function SettingsScreen() {
     if (pass1.length < 8) return setLockMsg({ ok: false, text: 'Use at least 8 characters. A short phrase is easiest to remember.' });
     if (pass1 !== pass2) return setLockMsg({ ok: false, text: "The two passphrases don't match." });
     setDeriving(true);
-    await setUpVault(pass1);
-    setDeriving(false);
-    setPass1('');
-    setPass2('');
-    setLockMsg({ ok: true, text: hasBiometrics ? 'Locking is ready. Your fingerprint now opens locked notes on this device.' : 'Locking is ready.' });
-    syncInBackground();
+    try {
+      // If you sync, bring the latest down first: another device may already have a lock
+      if (await getCredentials()) await syncNow();
+      if (await isVaultSetUp()) {
+        refreshVault();
+        setLockMsg({ ok: false, text: 'A lock already exists in your synced notes. Unlock with that passphrase.' });
+        return;
+      }
+      await setUpVault(pass1);
+      setLockMsg({ ok: true, text: hasBiometrics ? 'Locking is ready. Your fingerprint now opens locked notes on this device.' : 'Locking is ready.' });
+      syncInBackground();
+    } catch (e) {
+      setLockMsg({ ok: false, text: e instanceof Error ? e.message : "Couldn't set up locking." });
+    } finally {
+      setDeriving(false);
+      setPass1('');
+      setPass2('');
+    }
+  };
+
+  const changeLock = async () => {
+    if (pass1.length < 8) return setLockMsg({ ok: false, text: 'Use at least 8 characters. A short phrase is easiest to remember.' });
+    if (pass1 !== pass2) return setLockMsg({ ok: false, text: "The two passphrases don't match." });
+    setDeriving(true);
+    setLockMsg(null);
+    try {
+      if (await getCredentials()) await syncNow(); // start from the latest notes
+      if (!isUnlocked()) throw new Error('The lock changed on another device. Unlock again first.');
+      const r = await changePassphrase(pass1);
+      setChanging(false);
+      setPass1('');
+      setPass2('');
+      setLockMsg({
+        ok: true,
+        text: `Passphrase changed. ${r.relocked} locked ${r.relocked === 1 ? 'note' : 'notes'} moved to it.`
+          + (r.skipped ? ` ${r.skipped} belong to an older lock and weren't changed.` : '')
+          + (hasBiometrics && !r.remembered ? " Fingerprint wasn't saved, so use the new passphrase next time." : ''),
+      });
+      syncInBackground();
+    } catch (e) {
+      setLockMsg({ ok: false, text: e instanceof Error ? e.message : "Couldn't change the passphrase." });
+    } finally {
+      setDeriving(false);
+    }
   };
 
   const unlock = async () => {
@@ -291,7 +330,23 @@ export default function SettingsScreen() {
             )}
           </>
         ) : (
-          <Button label="Lock now" icon="lock" onPress={() => lockNow()} />
+          <>
+            <Button label="Lock now" icon="lock" onPress={() => { setChanging(false); lockNow(); }} />
+            {changing ? (
+              <>
+                <Text style={[type.bodySmall, { color: c.inkMuted }]}>
+                  Save the new passphrase in a password manager first. If you lose it and your fingerprint stops working, locked notes can't be opened.
+                </Text>
+                <Field label="New passphrase" value={pass1} onChange={setPass1} secure />
+                <Field label="Type it again" value={pass2} onChange={setPass2} secure />
+                <Button label={deriving ? 'Changing…' : 'Save new passphrase'} icon="shield-lock-outline" onPress={changeLock} filled disabled={deriving} />
+              </>
+            ) : (
+              <Pressable onPress={() => { setChanging(true); setPass1(''); setPass2(''); setLockMsg(null); }} accessibilityRole="button" hitSlop={8} style={{ alignSelf: 'flex-start', minHeight: 40, justifyContent: 'center' }}>
+                <Text style={[type.label, { color: c.primary }]}>Change passphrase</Text>
+              </Pressable>
+            )}
+          </>
         )}
         {lockMsg && <Message {...lockMsg} />}
       </Section>

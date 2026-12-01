@@ -18,6 +18,7 @@ type Exported = {
   created: string | null;
   modified: string | null;
   labels?: string[]; // label names, added by the tidy step
+  resync?: boolean; // repair file: count as a change made now, so sync keeps this copy
 };
 
 // Same name -> same id on every device, so re-importing never duplicates labels
@@ -91,7 +92,7 @@ export async function importNotes(notes: Exported[], onProgress?: (done: number)
       if (e.locked) {
         n = { ...n, locked: true, cipher: await encryptContent({ body: n.body, items: n.items }) };
       }
-      await saveNote(n, { touch: false, silent: true });
+      await saveNote(n, { touch: !!e.resync, silent: true });
       done += 1;
       if (done % 50 === 0) onProgress?.(done);
     }

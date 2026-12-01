@@ -2,6 +2,7 @@ import { emitChange, getDb, getMeta, newId, setMeta, toNote, type NoteRow } from
 import type { ChecklistItem } from '@/db/types';
 import { secureDelete, secureGet, secureSet } from '@/lib/secure';
 import { foldForSearch } from '@/lib/text';
+import { isUnlocked, keyStillFits, lockedNoteCount, lockNow } from '@/lib/vault';
 
 // --- Credentials: typed in Settings, kept in the device's secure storage ---
 const URL_KEY = 'turso.url';
@@ -136,12 +137,30 @@ async function doSync(): Promise<SyncResult> {
   let conflicts = 0;
   const since = Number((await getMeta('sync.cursor')) ?? '0');
   let cursor = since;
+  // On a device's very first sync, an existing synced lock beats one just set up here (see below)
+  const firstSync = !(await getMeta('sync.last'));
+  const lockedHere = await lockedNoteCount();
+  const checkBefore = await getMeta('vault.check');
   for (;;) {
     const [rows, lbls, mts] = await pipeline(creds, [
       { sql: `SELECT ${NOTE_COLS.join(', ')}, synced_at FROM notes WHERE synced_at > ? ORDER BY synced_at LIMIT 300`, args: [cursor] },
       { sql: 'SELECT id, name, updated_at, deleted, synced_at FROM labels WHERE synced_at > ?', args: [since] },
       { sql: 'SELECT key, value, updated_at, synced_at FROM meta WHERE synced_at > ?', args: [since] },
     ]);
+    // First sync and the server has a different lock: keep the server's, or newest-wins would overwrite
+    // it and the synced locked notes could never be opened again
+    if (firstSync && cursor === since) {
+      const localSalt = await getMeta('vault.salt');
+      const serverLock = mts.filter((m) => m.key === 'vault.salt' || m.key === 'vault.check');
+      const serverSalt = serverLock.find((m) => m.key === 'vault.salt')?.value;
+      if (localSalt && serverSalt && serverSalt !== localSalt) {
+        if (lockedHere) throw new SyncError("This device's lock is different from your synced one. Sync is paused to protect your locked notes.");
+        for (const m of serverLock) {
+          await db.runAsync('UPDATE meta SET value = ?, updated_at = ?, dirty = 0 WHERE key = ?', [m.value, m.updated_at, m.key]);
+        }
+        lockNow();
+      }
+    }
     await db.withTransactionAsync(async () => {
       for (const r of rows) {
         const outcome = await applyRemoteNote(r);
@@ -170,6 +189,9 @@ async function doSync(): Promise<SyncResult> {
     if (rows.length) cursor = Number(rows[rows.length - 1].synced_at);
     if (rows.length < 300) break;
   }
+
+  // Another device changed the passphrase: forget the old key, so nothing is locked with it again
+  if (isUnlocked() && (await getMeta('vault.check')) !== checkBefore && !(await keyStillFits())) lockNow();
 
   // 2. Push notes. If the server refused some (another device saved a newer copy a moment ago),
   //    fetch those, settle the clash the same way as a pull, and push once more.

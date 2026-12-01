@@ -58,7 +58,7 @@ export type Palette = typeof light;
 type AccentSet = Pick<Palette, 'shell' | 'onShellMuted' | 'shellField' | 'primary' | 'onPrimary' | 'primaryContainer' | 'onPrimaryContainer'>;
 const ACCENTS: Record<Accent, { name: string; light: AccentSet; dark: AccentSet }> = {
   masjid: {
-    name: 'Masjid',
+    name: 'Green', // the key stays 'masjid' so a saved choice still applies
     light: { shell: '#0E4A3B', onShellMuted: '#C9D8CF', shellField: '#1D5A4A', primary: '#0E4A3B', onPrimary: '#FFFFFF', primaryContainer: '#CFE3D9', onPrimaryContainer: '#0A3329' },
     dark: { shell: '#0B2E25', onShellMuted: '#A9BDB2', shellField: '#164035', primary: '#8CCFB2', onPrimary: '#00382A', primaryContainer: '#1F4A3D', onPrimaryContainer: '#CFE9DD' },
   },
