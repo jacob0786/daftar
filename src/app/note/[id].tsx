@@ -1,7 +1,7 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AppState, KeyboardAvoidingView,Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ChecklistEditor } from '@/components/ChecklistEditor';
@@ -19,7 +19,7 @@ import { useLabels } from '@/hooks/useNotes';
 import { longDate, shortDate } from '@/lib/dates';
 import { detectDate } from '@/lib/detectDate';
 import { isRTL, looksFormatted } from '@/lib/text';
-import { decryptContent, encryptContent, isUnlocked, isVaultSetUp, unlockWithBiometrics, unlockWithPassphrase } from '@/lib/vault';
+import { decryptContent, encryptContent, isUnlocked, isVaultSetUp, onVaultChange, unlockWithBiometrics,unlockWithPassphrase } from '@/lib/vault';
 import { syncSoon } from '@/sync/scheduler';
 import { BAND, space, type, useTheme } from '@/theme';
 
@@ -164,6 +164,35 @@ export default function NoteScreen() {
     if (timer.current) clearTimeout(timer.current);
     persist();
   }, [persist]);
+
+  // Save straight away when you leave the app, while the key is still there
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'background') persist();
+    });
+    return () => sub.remove();
+  }, [persist]);
+
+  // Locked again (auto-lock or "Lock now") while this note is open: hide its words.
+  // It's re-read from storage, so unlocking shows exactly what was last saved.
+  useEffect(
+    () =>
+      onVaultChange(async () => {
+        const open = latest.current;
+        if (phase !== 'ready' || !open?.locked || isUnlocked()) return;
+        const stored = await getNote(open.id);
+        if (!stored?.locked) return;
+        if (timer.current) clearTimeout(timer.current);
+        changed.current = false;
+        latest.current = stored;
+        setNote(stored);
+        setPassphrase('');
+        setReading(false);
+        setSheet(false);
+        setPhase('locked');
+      }),
+    [phase],
+  );
 
   // A date mentioned in the note, offered once as a suggestion
   const suggestion = useMemo(() => {
