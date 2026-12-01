@@ -1,6 +1,6 @@
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
-import { useCallback, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Pressable, RefreshControl, SectionList, StyleSheet, Text, View } from 'react-native';
 
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -32,6 +32,8 @@ type Props = {
   // Swipe a row right / left to run one of these on that note (with the same Undo bar)
   swipeRight?: BulkAction & { color: 'primary' | 'danger' };
   swipeLeft?: BulkAction & { color: 'primary' | 'danger' };
+  // Turning this on scrolls the list back to its header
+  jumpToTop?: boolean;
 };
 
 function groupFor(n: Note, sort: SortOrder, colorNames: (string | null)[]) {
@@ -54,7 +56,7 @@ function groupFor(n: Note, sort: SortOrder, colorNames: (string | null)[]) {
 }
 
 // The timetable: sections with a sticky guide bar, rows, multi-select
-export function NoteList({ notes, header, actions, empty, footerSpace = 96, overlay, sort = 'edited', colorNames = NO_NAMES, swipeRight, swipeLeft }: Props) {
+export function NoteList({ notes, header, actions, empty, footerSpace = 96, overlay, sort = 'edited', colorNames = NO_NAMES, swipeRight, swipeLeft, jumpToTop }: Props) {
   const { c } = useTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -62,6 +64,11 @@ export function NoteList({ notes, header, actions, empty, footerSpace = 96, over
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [snack, setSnack] = useState<SnackMessage>(null);
   const selecting = selected.size > 0;
+  const list = useRef<SectionList<Note, { key: string; title: string; data: Note[] }>>(null);
+
+  useEffect(() => {
+    if (jumpToTop) list.current?.getScrollResponder?.()?.scrollTo({ y: 0, animated: false });
+  }, [jumpToTop]);
 
   // Group rows under a sticky guide bar that matches the sort order
   const sections = useMemo(() => {
@@ -119,6 +126,7 @@ export function NoteList({ notes, header, actions, empty, footerSpace = 96, over
   return (
     <View style={{ flex: 1, backgroundColor: c.ground }}>
       <SectionList
+        ref={list}
         sections={sections}
         keyExtractor={(n) => n.id}
         stickySectionHeadersEnabled

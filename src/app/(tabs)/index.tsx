@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { BackHandler, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { BackHandler, Keyboard, Pressable,StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { PromptDialog } from '@/components/Dialog';
 import { Fab } from '@/components/Fab';
@@ -61,10 +61,19 @@ export default function NotesScreen() {
     return () => sub.remove();
   }, [searching]);
 
-  const openSearch = () => {
-    setSearching(true);
-    setTimeout(() => searchRef.current?.focus(), 50);
-  };
+  // Open the keyboard with the search box. autoFocus does it on most phones; this late retry
+  // covers the ones that focus the box but leave the keyboard down.
+  useEffect(() => {
+    if (!searching) return;
+    const timer = setTimeout(() => {
+      if (Keyboard.isVisible()) return;
+      searchRef.current?.blur();
+      searchRef.current?.focus();
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [searching]);
+
+  const openSearch = () => setSearching(true);
   const closeSearch = () => {
     setSearching(false);
     setQuery('');
@@ -102,6 +111,8 @@ export default function NotesScreen() {
   return (
     <View style={{ flex: 1 }}>
       <NoteList
+        // The search box sits at the top of the list, so jump there when it opens
+        jumpToTop={searching}
         notes={notes}
         sort={sort}
         colorNames={colorNames}
@@ -115,6 +126,7 @@ export default function NotesScreen() {
                   </Pressable>
                   <TextInput
                     ref={searchRef}
+                    autoFocus
                     value={query}
                     onChangeText={setQuery}
                     placeholder="Search notes and lists"
