@@ -132,6 +132,9 @@ const ORDER: Record<SortOrder, string> = {
   date: 'CASE WHEN date_at IS NULL THEN 1 ELSE 0 END, date_at ASC, edited_at DESC',
 };
 
+// Everything a list needs. Leaves out `search`, a second copy of every note's words.
+const LIST_COLS = 'id, title, body, kind, items, color, labels, status, pinned, locked, cipher, format, date_at, created_at, edited_at, updated_at, seen';
+
 export async function listNotes(f: ListFilter): Promise<Note[]> {
   const db = await getDb();
   const where = ['deleted = 0', 'status = ?'];
@@ -141,7 +144,7 @@ export async function listNotes(f: ListFilter): Promise<Note[]> {
   if (f.labelId) { where.push("EXISTS (SELECT 1 FROM json_each(notes.labels) WHERE value = ?)"); args.push(f.labelId); }
   if (f.query?.trim()) { where.push('search LIKE ?'); args.push(`%${foldForSearch(f.query.trim())}%`); }
   const rows = await db.getAllAsync<NoteRow>(
-    `SELECT * FROM notes WHERE ${where.join(' AND ')} ORDER BY pinned DESC, ${ORDER[f.sort ?? 'edited']}`,
+    `SELECT ${LIST_COLS} FROM notes WHERE ${where.join(' AND ')} ORDER BY pinned DESC, ${ORDER[f.sort ?? 'edited']}`,
     args,
   );
   return rows.map(toNote);

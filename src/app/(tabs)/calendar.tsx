@@ -1,5 +1,5 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Fab } from '@/components/Fab';
@@ -7,9 +7,11 @@ import { Icon } from '@/components/Icon';
 import { dayKey, MonthGrid } from '@/components/MonthGrid';
 import { ShellHeader } from '@/components/ShellHeader';
 import { StatusScrim } from '@/components/StatusScrim';
-import { listDated, onNotesChanged } from '@/db/database';
+import { listDated } from '@/db/database';
 import type { Note } from '@/db/types';
+import { useRefreshOnChange } from '@/hooks/useNotes';
 import { fullDate, hijri, sameDay, startOfDay } from '@/lib/dates';
+import { openOnce } from '@/lib/openOnce';
 import { available as phoneCalendar, askPermission, eventsBetween, hasPermission, openEvent, type PhoneEvent } from '@/lib/phoneCalendar';
 import { BAND, space, type, useTheme } from '@/theme';
 
@@ -27,11 +29,8 @@ export default function CalendarScreen() {
   const to = new Date(month.getFullYear(), month.getMonth() + 1, 1).getTime();
 
   // Notes dated this month, refreshed after any change
-  useEffect(() => {
-    const load = () => listDated(from, to).then(setNotes);
-    load();
-    return onNotesChanged(load);
-  }, [from, to]);
+  const loadNotes = useCallback(() => { listDated(from, to).then(setNotes); }, [from, to]);
+  useRefreshOnChange(loadNotes);
 
   // Phone calendar events (only if you've allowed calendar access)
   const loadEvents = useCallback(async () => {
@@ -80,7 +79,7 @@ export default function CalendarScreen() {
         {dayNotes.map((n) => (
           <Pressable
             key={n.id}
-            onPress={() => router.push({ pathname: '/note/[id]', params: { id: n.id } })}
+            onPress={() => openOnce(() => router.push({ pathname: '/note/[id]', params: { id: n.id } }))}
             android_ripple={{ color: c.rule }}
             accessibilityRole="button"
             style={[styles.item, { borderBottomColor: c.rule }]}>

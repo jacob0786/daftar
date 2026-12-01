@@ -1,5 +1,5 @@
-import { useRouter } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BackHandler, Keyboard, Pressable,StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { PromptDialog } from '@/components/Dialog';
@@ -10,11 +10,11 @@ import { NoteList, type BulkAction } from '@/components/NoteList';
 import { ShellHeader } from '@/components/ShellHeader';
 import { StatusScrim } from '@/components/StatusScrim';
 import {
-  colorCounts, countByStatus, deleteLabel, getColorNames, labelCounts as getLabelCounts, onNotesChanged,
+  colorCounts, countByStatus, deleteLabel, getColorNames, labelCounts as getLabelCounts,
   saveLabel, setColorName, setPinned, setStatus, type SortOrder,
 } from '@/db/database';
 import type { ColorIndex, Label } from '@/db/types';
-import { useLabels, useNotes, useSyncState } from '@/hooks/useNotes';
+import { useLabels, useNotes, useRefreshOnChange, useSyncState } from '@/hooks/useNotes';
 import { headerDate, hijri, relativeTime } from '@/lib/dates';
 import { syncSoon } from '@/sync/scheduler';
 import { COLOR_NAMES, space, type, useTheme } from '@/theme';
@@ -25,12 +25,18 @@ export default function NotesScreen() {
   const sync = useSyncState();
   const labels = useLabels();
   const [query, setQuery] = useState('');
+  const [searchFor, setSearchFor] = useState('');
+  // Search a moment after typing stops, not on every letter
+  useEffect(() => {
+    const timer = setTimeout(() => setSearchFor(query), query ? 200 : 0);
+    return () => clearTimeout(timer);
+  }, [query]);
   const [searching, setSearching] = useState(false);
   const [filter, setFilter] = useState<Filter>({});
   const [sort, setSort] = useState<SortOrder>(prefs.defaultSort);
   // Follow the "Sort notes by" setting when it loads or changes
   useEffect(() => setSort(prefs.defaultSort), [prefs.defaultSort]);
-  const notes = useNotes({ status: 'active', ...filter, query, sort });
+  const notes = useNotes({ status: 'active', ...filter, query: searchFor, sort });
   const searchRef = useRef<React.ComponentRef<typeof TextInput>>(null);
 
   // Header facts: counts, colours in use, colour names, tag counts
@@ -40,26 +46,27 @@ export default function NotesScreen() {
   const [tagCounts, setTagCounts] = useState<Map<string, number>>(new Map());
   const [naming, setNaming] = useState<ColorIndex | null>(null);
   const [managing, setManaging] = useState<Label | null>(null);
-  useEffect(() => {
-    const load = async () => {
-      setTotal((await countByStatus()).active);
-      setColors(await colorCounts('active'));
-      setColorNames(await getColorNames());
-      setTagCounts(await getLabelCounts('active'));
-    };
-    load();
-    return onNotesChanged(load);
+  const loadHeader = useCallback(async () => {
+    setTotal((await countByStatus()).active);
+    setColors(await colorCounts('active'));
+    setColorNames(await getColorNames());
+    setTagCounts(await getLabelCounts('active'));
   }, []);
+  useRefreshOnChange(loadHeader);
 
-  // Back closes search before leaving the app
-  useEffect(() => {
-    if (!searching) return;
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      closeSearch();
-      return true;
-    });
-    return () => sub.remove();
-  }, [searching]);
+  // Back closes search before leaving the app. Only while this screen is in front: with a note
+  // open on top, Back belongs to the note.
+  useFocusEffect(
+    useCallback(() => {
+      if (!searching) return;
+      const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+        setSearching(false);
+        setQuery('');
+        return true;
+      });
+      return () => sub.remove();
+    }, [searching]),
+  );
 
   // Open the keyboard with the search box. autoFocus does it on most phones; this late retry
   // covers the ones that focus the box but leave the keyboard down.

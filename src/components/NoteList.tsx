@@ -1,13 +1,14 @@
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Pressable, RefreshControl, SectionList, StyleSheet, Text, View } from 'react-native';
+import { Keyboard, Pressable, RefreshControl, SectionList, StyleSheet, Text, View } from 'react-native';
 
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { markSeen, type SortOrder } from '@/db/database';
 import type { Note } from '@/db/types';
 import { monthKey, monthLabel, sameDay } from '@/lib/dates';
+import { openOnce } from '@/lib/openOnce';
 import { syncInBackground } from '@/sync/scheduler';
 import { useSyncState } from '@/hooks/useNotes';
 import { COLOR_NAMES, space, type, useTheme } from '@/theme';
@@ -97,8 +98,11 @@ export function NoteList({ notes, header, actions, empty, footerSpace = 96, over
   const open = useCallback(
     (n: Note) => {
       if (selected.size) return toggle(n);
-      if (!n.seen) markSeen(n.id);
-      router.push({ pathname: '/note/[id]', params: { id: n.id } });
+      openOnce(() => {
+        Keyboard.dismiss();
+        if (!n.seen) markSeen(n.id);
+        router.push({ pathname: '/note/[id]', params: { id: n.id } });
+      });
     },
     [router, selected.size, toggle],
   );
@@ -130,6 +134,9 @@ export function NoteList({ notes, header, actions, empty, footerSpace = 96, over
         sections={sections}
         keyExtractor={(n) => n.id}
         stickySectionHeadersEnabled
+        // With the search keyboard up, one tap opens a result; scrolling puts the keyboard away
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         ListHeaderComponent={<>{header}</>}
         renderSectionHeader={({ section }) => (
           <View style={[styles.guide, { backgroundColor: c.groundAlt, borderBottomColor: c.rule }]}>
@@ -168,7 +175,7 @@ export function NoteList({ notes, header, actions, empty, footerSpace = 96, over
           />
         }
         initialNumToRender={14}
-        windowSize={11}
+        windowSize={7} // fewer off-screen rows kept alive, so long lists stay quick
       />
 
       {!selecting && overlay}

@@ -23,7 +23,7 @@ import { decryptContent, encryptContent, isUnlocked, isVaultSetUp, unlockWithBio
 import { syncSoon } from '@/sync/scheduler';
 import { BAND, space, type, useTheme } from '@/theme';
 
-type Phase = 'loading' | 'locked' | 'ready' | 'missing';
+type Phase = 'loading' | 'locked' | 'ready' | 'missing' | 'failed';
 
 // Changing any of these counts as editing the words, and moves the note's date to now
 const CONTENT_KEYS: (keyof Note)[] = ['title', 'body', 'items', 'kind'];
@@ -49,6 +49,7 @@ export default function NoteScreen() {
   const [colorNames, setColorNames] = useState<(string | null)[]>(Array(9).fill(null));
   const [passphrase, setPassphrase] = useState('');
   const [unlockError, setUnlockError] = useState('');
+  const [unlocking, setUnlocking] = useState(false); // checking a typed passphrase takes a few seconds
   const [needsVault, setNeedsVault] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [reading, setReading] = useState(false); // formatted notes open in reading view
@@ -95,19 +96,42 @@ export default function NoteScreen() {
       setNote(n);
       if (n.format === 'rich' && n.body.trim()) setReading(true);
       if (!n.locked) return setPhase('ready');
-      if (isUnlocked() || (await unlockWithBiometrics())) await reveal(n);
-      else setPhase('locked');
-    })();
+      if (isUnlocked()) return reveal(n);
+      // Show the unlock panel first, so there's never a blank screen behind the fingerprint prompt
+      setPhase('locked');
+      if (await unlockWithBiometrics()) await reveal(n);
+    })().catch((e) => {
+      console.warn('[note] could not open', e);
+      setPhase('failed');
+    });
   }, [params.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const reveal = async (n: Note) => {
     if (!n.cipher) return setPhase('ready');
-    const content = await decryptContent(n.cipher);
-    const open = { ...n, body: content.body, items: content.items };
-    latest.current = open;
-    setNote(open);
-    if (n.format === 'rich' && open.body.trim()) setReading(true);
-    setPhase('ready');
+    try {
+      const content = await decryptContent(n.cipher);
+      const open = { ...n, body: content.body, items: content.items };
+      latest.current = open;
+      setNote(open);
+      if (n.format === 'rich' && open.body.trim()) setReading(true);
+      setPhase('ready');
+    } catch (e) {
+      console.warn('[note] could not unlock', e);
+      setUnlockError("Couldn't open this note with that key. Type your lock passphrase.");
+      setPhase('locked');
+    }
+  };
+
+  const submitPassphrase = async (n: Note) => {
+    if (unlocking) return;
+    setUnlocking(true);
+    setUnlockError('');
+    try {
+      if (await unlockWithPassphrase(passphrase)) await reveal(n);
+      else setUnlockError("That passphrase doesn't match.");
+    } finally {
+      setUnlocking(false);
+    }
   };
 
   // --- Save: debounced while typing, and once more on leaving. Opening a note never saves it. ---
@@ -204,27 +228,37 @@ export default function NoteScreen() {
             secureTextEntry
             selectionColor={c.primary}
             cursorColor={c.primary}
-            onSubmitEditing={async () => (await unlockWithPassphrase(passphrase)) ? reveal(note) : setUnlockError("That passphrase doesn't match.")}
+            onSubmitEditing={() => submitPassphrase(note)}
             style={[type.body, styles.passInput, { color: c.ink, borderColor: unlockError ? c.danger : c.ruleStrong }]}
           />
+          {unlocking ? <Text style={[type.bodySmall, { color: c.inkMuted }]}>Unlocking…</Text> : null}
           {unlockError ? <Text style={[type.bodySmall, { color: c.danger, textAlign: 'center' }]}>{unlockError}</Text> : null}
         </View>
       </View>
     );
   }
 
-  if (phase === 'missing') {
+  if (phase === 'missing' || phase === 'failed') {
     return (
       <View style={[styles.fill, { backgroundColor: c.ground, paddingTop: insets.top }]}>
         <TopBar onBack={() => router.back()} />
         <View style={styles.lockPanel}>
-          <Text style={[type.titleMedium, { color: c.ink }]}>This note was deleted</Text>
+          <Text style={[type.titleMedium, { color: c.ink, textAlign: 'center' }]}>
+            {phase === 'missing' ? 'This note was deleted' : "Couldn't open this note. Go back and try again."}
+          </Text>
         </View>
       </View>
     );
   }
 
-  if (!note || phase === 'loading') return <View style={[styles.fill, { backgroundColor: c.ground }]} />;
+  // Keep the Back button there while loading, so it's never a dead blank screen
+  if (!note || phase === 'loading') {
+    return (
+      <View style={[styles.fill, { backgroundColor: c.ground, paddingTop: insets.top }]}>
+        <TopBar onBack={() => router.back()} />
+      </View>
+    );
+  }
 
   const titleRTL = isRTL(note.title);
   const bodyRTL = isRTL(note.body);
@@ -431,24 +465,27 @@ export default function NoteScreen() {
       />
     </View>
   );
+}
 
-  function TopBar({ onBack, children }: { onBack: () => void; children?: React.ReactNode }) {
-    return (
-      <View style={[styles.bar, { borderBottomColor: c.rule }]}>
-        <BarButton icon="arrow-left" label="Back" onPress={onBack} />
-        <View style={styles.fill} />
-        {children}
-      </View>
-    );
-  }
+// Kept outside the screen so a redraw (e.g. the autosave) never replaces a button mid-tap
+function TopBar({ onBack, children }: { onBack: () => void; children?: React.ReactNode }) {
+  const { c } = useTheme();
+  return (
+    <View style={[styles.bar, { borderBottomColor: c.rule }]}>
+      <BarButton icon="arrow-left" label="Back" onPress={onBack} />
+      <View style={styles.fill} />
+      {children}
+    </View>
+  );
+}
 
-  function BarButton({ icon, label, onPress }: { icon: IconName; label: string; onPress: () => void }) {
-    return (
-      <Pressable onPress={onPress} style={styles.iconBtn} accessibilityRole="button" accessibilityLabel={label} android_ripple={{ color: c.rule, borderless: true, radius: 24 }}>
-        <Icon name={icon} color={c.ink} />
-      </Pressable>
-    );
-  }
+function BarButton({ icon, label, onPress }: { icon: IconName; label: string; onPress: () => void }) {
+  const { c } = useTheme();
+  return (
+    <Pressable onPress={onPress} style={styles.iconBtn} accessibilityRole="button" accessibilityLabel={label} android_ripple={{ color: c.rule, borderless: true, radius: 24 }}>
+      <Icon name={icon} color={c.ink} />
+    </Pressable>
+  );
 }
 
 const styles = StyleSheet.create({
