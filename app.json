@@ -21,7 +21,7 @@
     },
     "android": {
       "package": "app.daftar.notes",
-      "versionCode": 5,
+      "versionCode": 6,
       "adaptiveIcon": {
         "backgroundColor": "#F7F2E6",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -33,9 +33,10 @@
       "allowBackup": false,
       "permissions": [
         "android.permission.READ_CALENDAR",
-        "android.permission.WRITE_CALENDAR",
-        "android.permission.READ_CALENDAR",
         "android.permission.WRITE_CALENDAR"
+      ],
+      "blockedPermissions": [
+        "android.permission.SYSTEM_ALERT_WINDOW"
       ]
     },
     "web": {

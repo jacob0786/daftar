@@ -9,6 +9,8 @@ export function detectDate(text: string, ref = new Date()): { at: number; phrase
   const results = chrono.en.GB.parse(text.slice(0, 4000), ref, { forwardDate: true });
   for (const r of results) {
     if (!r.start.isCertain('day') && !r.start.isCertain('weekday')) continue;
+    // Skip spans of minutes or hours ("simmer 25 minutes"); "in 3 days" still counts
+    if (r.tags?.().has('result/relativeDateAndTime')) continue;
     return { at: startOfDay(r.start.date().getTime()), phrase: r.text };
   }
   return null;

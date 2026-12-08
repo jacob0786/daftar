@@ -1,7 +1,8 @@
 # Build Daftar's release APK from a short path.
 # Windows' 260-character path limit breaks the native (C++) build under the long project path,
-# so this mirrors the project to C:\dt and builds there. Usage: .\scripts\build-apk.ps1 [-Install]
-param([switch]$Install, [switch]$Clean)
+# so this mirrors the project to C:\dt and builds there. Usage: .\scripts\build-apk.ps1 [-Install] [-Clean] [-Bundle]
+# -Bundle also makes daftar.aab, the app bundle the Play Store asks for.
+param([switch]$Install, [switch]$Clean, [switch]$Bundle)
 $ErrorActionPreference = 'Stop'
 $src = Split-Path $PSScriptRoot -Parent
 $dst = 'C:\dt'
@@ -36,7 +37,8 @@ try {
     )) -Encoding ascii
 
     Push-Location android
-    .\gradlew.bat assembleRelease -PreactNativeArchitectures=arm64-v8a --console=plain
+    $tasks = @('assembleRelease') + @(if ($Bundle) { 'bundleRelease' })
+    .\gradlew.bat @tasks -PreactNativeArchitectures=arm64-v8a --console=plain
     if ($LASTEXITCODE -ne 0) { throw 'Gradle build failed' }
     Pop-Location
 } finally { Pop-Location }
@@ -44,6 +46,10 @@ try {
 $apk = Join-Path $dst 'android\app\build\outputs\apk\release\app-release.apk'
 Copy-Item $apk (Join-Path $src 'daftar.apk') -Force
 Write-Host "APK ready: $(Join-Path $src 'daftar.apk')"
+if ($Bundle) {
+    Copy-Item (Join-Path $dst 'android\app\build\outputs\bundle\release\app-release.aab') (Join-Path $src 'daftar.aab') -Force
+    Write-Host "Play Store bundle ready: $(Join-Path $src 'daftar.aab')"
+}
 
 # 3. Optionally install on the connected phone (keeps existing app data)
 if ($Install) { adb install -r (Join-Path $src 'daftar.apk') }

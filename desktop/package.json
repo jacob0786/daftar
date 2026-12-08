@@ -19,6 +19,7 @@
     "files": ["main.js", "preload.js", "icon.png", "app/**/*"],
     "directories": { "output": "release" },
     "win": { "target": "nsis", "icon": "icon.png" },
+    "appx": { "applicationId": "Daftar", "displayName": "Daftar", "backgroundColor": "#F7F2E6", "languages": ["en-GB"], "showNameOnTiles": false },
     "nsis": { "oneClick": false, "perMachine": false, "allowToChangeInstallationDirectory": true, "shortcutName": "Daftar" },
     "mac": { "target": "dmg", "category": "public.app-category.productivity" },
     "linux": { "target": "AppImage", "category": "Office" }

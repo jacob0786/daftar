@@ -61,3 +61,5 @@ daftar.local.json
 *.log
 *.apk
 
+*.aab
+desktop/store-identity.json
