@@ -1,0 +1,34 @@
+name: Daftar Android OTA
+
+on:
+  push:
+    branches: ['main']
+    if: ${{ startsWith(github.event.head_commit.message, '[ota] ') || startsWith(github.event.head_commit.message, '[ota-check] ') }}
+
+concurrency:
+  group: daftar-android-production
+
+permissions:
+  account:
+    role: developer
+
+defaults:
+  tools:
+    node: '24'
+
+jobs:
+  android_ota:
+    # Manual starts and runs from any other repository or ref must never publish.
+    if: ${{ github.event_name == 'push' && github.repository == 'jacob0786/daftar' && github.ref == 'refs/heads/main' }}
+    environment: production
+    env:
+      OTA_COMMIT: ${{ github.sha }}
+      OTA_PUBLISH: ${{ startsWith(github.event.head_commit.message, '[ota] ') }}
+    steps:
+      - uses: eas/checkout
+      - name: Check the source and native compatibility
+        run: bash scripts/daftar-android-ota.sh prepare
+      - name: Install the locked dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Check the Android bundle and publish if marked
+        run: bash scripts/daftar-android-ota.sh release

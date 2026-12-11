@@ -74,3 +74,18 @@ Daftar imports the JSON made by decrypting a ColorNote `.backup` file: **Setting
 ## Tech
 
 Expo SDK 58 / React Native, expo-router, expo-sqlite, Turso's HTTP API, Electron for desktop.
+
+### Opt-in Android OTA from GitHub
+
+For the official Daftar app, squash-merge into `main` and start the final
+**commit title** with `[ota] ` (for example, `[ota] Fix note sync`). Expo
+Workflows tests, bundles and publishes to the Android production channel.
+Use `[ota-check] ` for the same checks and bundle without publishing.
+A merge with neither marker does not deploy. These are commit title markers,
+not Git tags or GitHub pull request labels. Workflow progress is on the
+[Daftar Expo Workflows page](https://expo.dev/accounts/jacob0786/projects/daftar/workflows).
+
+The workflow publishes only the current `main` tip and stops if native settings,
+assets or dependencies change. A native change needs a compatible new APK and
+an intentional update to the workflow's runtime/baseline. Windows is not
+affected. Forks can use the local update script above with their own Expo project.
