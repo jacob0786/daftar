@@ -23,7 +23,6 @@ jobs:
     environment: production
     env:
       OTA_COMMIT: ${{ github.sha }}
-      OTA_PUBLISH: ${{ startsWith(github.event.head_commit.message, '[ota] ') }}
     steps:
       - uses: eas/checkout
       - name: Check the source and native compatibility

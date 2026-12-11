@@ -50,7 +50,8 @@ case "${1:-}" in
       assert.equal(x.updates.requestHeaders["expo-channel-name"], "production");
     ' "$project"
     ./node_modules/.bin/expo export --platform android --dump-assetmap --dump-sourcemap --output-dir dist
-    if [[ "${OTA_PUBLISH:-false}" != true ]]; then
+    # The source of truth is the checked-out, verified commit title.
+    if [[ "$(git log -1 --format=%s)" != '[ota] '* ]]; then
       echo 'Dry run passed. Nothing was published.'
       exit 0
     fi
