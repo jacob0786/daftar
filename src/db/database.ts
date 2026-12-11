@@ -69,6 +69,15 @@ async function migrate(db: SQLite.SQLiteDatabase) {
       PRAGMA user_version = 2;
     `);
   }
+  if ((row?.user_version ?? 0) < 3) {
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(`
+        ALTER TABLE notes ADD COLUMN sync_base_at INTEGER;
+        UPDATE notes SET sync_base_at = updated_at WHERE dirty = 0;
+        PRAGMA user_version = 3;
+      `);
+    });
+  }
 }
 
 // --- Change notifications so screens refresh after any write ---
@@ -90,6 +99,7 @@ export type NoteRow = {
   labels: string; status: string; pinned: number; locked: number; cipher: string | null;
   format: string; date_at: number | null;
   created_at: number; edited_at: number; updated_at: number; seen: number; dirty: number; deleted: number;
+  sync_base_at?: number | null; // Last version of this note observed on the server (local only).
 };
 
 export function toNote(r: NoteRow): Note {

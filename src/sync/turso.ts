@@ -1,4 +1,7 @@
-import { emitChange, getDb, getMeta, newId, setMeta, toNote, type NoteRow } from '@/db/database';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
+
+import { emitChange, getDb, getMeta, setMeta, toNote, type NoteRow } from '@/db/database';
 import type { ChecklistItem } from '@/db/types';
 import { secureDelete, secureGet, secureSet } from '@/lib/secure';
 import { foldForSearch } from '@/lib/text';
@@ -106,6 +109,12 @@ function upsertSql(table: string, cols: string[], key: string) {
   return `INSERT INTO ${table} (${cols.join(', ')}, synced_at) VALUES (${cols.map(() => '?').join(', ')}, ${SERVER_NOW})
     ON CONFLICT(${key}) DO UPDATE SET ${sets}, synced_at = ${SERVER_NOW} WHERE excluded.updated_at > ${table}.updated_at`;
 }
+
+// Do not overwrite a note that changed after our pull, even if the local clock is ahead.
+const notePushSql = `INSERT INTO notes (${NOTE_COLS.join(', ')}, synced_at)
+  VALUES (${NOTE_COLS.map(() => '?').join(', ')}, ${SERVER_NOW})
+  ON CONFLICT(id) DO UPDATE SET ${NOTE_COLS.slice(1).map((c) => `${c} = excluded.${c}`).join(', ')}, synced_at = ${SERVER_NOW}
+  WHERE notes.updated_at = ? AND excluded.updated_at > notes.updated_at`;
 
 // --- One full sync: pull first (so clashes are caught), then push local changes ---
 let running: Promise<SyncResult> | null = null;
@@ -230,8 +239,7 @@ async function pushNotes(creds: { url: string; token: string }) {
   const db = await getDb();
   let pushed = 0;
   const refused: string[] = [];
-  const dirty = await db.getAllAsync<Record<string, Value>>(`SELECT ${NOTE_COLS.join(', ')} FROM notes WHERE dirty = 1`);
-  const noteSql = upsertSql('notes', NOTE_COLS, 'id');
+  const dirty = await db.getAllAsync<Record<string, Value>>(`SELECT ${NOTE_COLS.join(', ')}, sync_base_at FROM notes WHERE dirty = 1`);
   for (let i = 0; i < dirty.length; ) {
     const batch: Record<string, Value>[] = [];
     let size = 0;
@@ -240,13 +248,15 @@ async function pushNotes(creds: { url: string; token: string }) {
       size += String(row.body ?? '').length + String(row.items ?? '').length + String(row.cipher ?? '').length;
       batch.push(row);
     }
-    const results = await pipeline(creds, batch.map((r) => ({ sql: noteSql, args: NOTE_COLS.map((c) => r[c] as Value) })));
+    const results = await pipeline(creds, batch.map((r) => ({ sql: notePushSql, args: [...NOTE_COLS.map((c) => r[c]), r.sync_base_at] })));
     for (let k = 0; k < batch.length; k++) {
       if (results[k].affected === 0) {
         refused.push(batch[k].id as string);
         continue;
       }
-      await db.runAsync('UPDATE notes SET dirty = 0 WHERE id = ? AND updated_at = ?', [batch[k].id as string, batch[k].updated_at as number]);
+      const { id, updated_at } = batch[k];
+      // An edit made during upload still needs to go up, but starts from the just-accepted version.
+      await db.runAsync('UPDATE notes SET sync_base_at = ?, dirty = CASE WHEN updated_at = ? THEN 0 ELSE dirty END WHERE id = ?', [updated_at, updated_at, id]);
       pushed += 1;
     }
   }
@@ -262,70 +272,100 @@ async function pushNotes(creds: { url: string; token: string }) {
 async function applyRemoteNote(r: Record<string, Value>): Promise<'same' | 'applied' | 'conflict'> {
   const db = await getDb();
   const local = await db.getFirstAsync<NoteRow>('SELECT * FROM notes WHERE id = ?', [r.id as string]);
-  const remoteUpdated = Number(r.updated_at);
+  const remote = rowFromRemote(r);
+  const remoteUpdated = remote.updated_at;
 
   if (!local) {
-    await writeRemote(r, 0);
+    await writeRemote(r);
     return 'applied';
   }
-  if (local.updated_at === remoteUpdated) {
-    // The server already has this exact version
-    if (local.dirty) await db.runAsync('UPDATE notes SET dirty = 0 WHERE id = ? AND updated_at = ?', [local.id, local.updated_at]);
+
+  const base = local.sync_base_at;
+  if (base != null && remoteUpdated < base) return 'same';
+  if (local.updated_at === remoteUpdated && samePayload(local, remote)) {
+    await db.runAsync('UPDATE notes SET dirty = 0, sync_base_at = ? WHERE id = ? AND updated_at = ?', [remoteUpdated, local.id, local.updated_at]);
     return 'same';
   }
-
   if (!local.dirty) {
     if (local.updated_at > remoteUpdated) return 'same';
-    await writeRemote(r, 0);
+    await writeRemote(r);
     return 'applied';
   }
 
-  // Both sides changed. Edits beat deletes.
-  if (r.deleted && !local.deleted) {
-    await db.runAsync('UPDATE notes SET updated_at = ? WHERE id = ?', [Math.max(local.updated_at, remoteUpdated) + 1, local.id]);
-    return 'conflict';
-  }
-  if (local.deleted && !r.deleted) {
-    await writeRemote(r, 0);
+  // The same conflict may have been saved by the other device first. Adopt its copy
+  // (including a deletion) only if this device hasn't changed its generated snapshot.
+  const generated = /^conflict-[a-f0-9]{64}-([a-f0-9]{64})$/.exec(local.id);
+  if (base == null && generated && generated[1] === fingerprint(local)) {
+    await writeRemote(r);
     return 'applied';
   }
-  if (sameWords(local, r)) {
-    if (remoteUpdated > local.updated_at) await writeRemote(r, 0);
+
+  const bump = Math.max(local.updated_at, remoteUpdated) + 1;
+  const keepLocal = () => db.runAsync('UPDATE notes SET updated_at = ?, sync_base_at = ? WHERE id = ?', [bump, remoteUpdated, local.id]);
+
+  // Pull deliberately overlaps. Seeing the version we edited from again is not a conflict.
+  if (base != null && remoteUpdated === base) {
+    if (local.updated_at <= remoteUpdated) await keepLocal();
     return 'same';
   }
 
-  const remoteNewer = remoteUpdated > local.updated_at;
-  const bump = Math.max(local.updated_at, remoteUpdated) + 1;
+  // Both sides changed (or an older install has an unknown starting version). Edits beat deletes.
+  if (remote.deleted && !local.deleted) {
+    await keepLocal();
+    return 'conflict';
+  }
+  if (local.deleted && !remote.deleted) {
+    await writeRemote(r);
+    return 'applied';
+  }
+  if (sameWords(local, remote) || (local.deleted && remote.deleted)) {
+    if (remoteUpdated >= local.updated_at) {
+      await writeRemote(r);
+      return 'applied';
+    }
+    await keepLocal();
+    return 'same';
+  }
+
+  // Keep the same winner on both devices even if their timestamps match.
+  const remoteNewer = remoteUpdated > local.updated_at ||
+    (remoteUpdated === local.updated_at && fingerprint(remote) > fingerprint(local));
 
   // Two open checklists: merge items by id, newer side's wording and order first
-  if (local.kind === 'checklist' && r.kind === 'checklist' && !local.locked && !r.locked) {
+  if (local.kind === 'checklist' && remote.kind === 'checklist' && !local.locked && !remote.locked) {
     const localItems = JSON.parse(local.items || '[]') as ChecklistItem[];
-    const remoteItems = JSON.parse((r.items as string) || '[]') as ChecklistItem[];
+    const remoteItems = JSON.parse(remote.items || '[]') as ChecklistItem[];
     const [first, second] = remoteNewer ? [remoteItems, localItems] : [localItems, remoteItems];
     const ids = new Set(first.map((i) => i.id));
     const merged = [...first, ...second.filter((i) => !ids.has(i.id))];
-    const base = remoteNewer ? { ...rowFromRemote(r) } : { ...local };
-    await writeRow({ ...base, items: JSON.stringify(merged), updated_at: bump, edited_at: Math.max(local.edited_at, Number(r.edited_at ?? 0)) }, 1, 0);
+    const winner = remoteNewer ? remote : local;
+    await writeRow({ ...winner, items: JSON.stringify(merged), updated_at: bump, edited_at: Math.max(local.edited_at, remote.edited_at) }, 1, 0, remoteUpdated);
     return 'conflict';
   }
 
-  // Keep the newer as the note; save the older beside it so nothing is lost
-  const older = remoteNewer ? { ...local } : rowFromRemote(r);
-  if (remoteNewer) await writeRemote(r, 0);
-  else await db.runAsync('UPDATE notes SET updated_at = ? WHERE id = ?', [bump, local.id]);
+  const older = remoteNewer ? local : remote;
+  if (remoteNewer) await writeRemote(r);
+  else await keepLocal();
   const now = Date.now();
-  await writeRow(
-    { ...older, id: newId(), title: `${older.title || 'Untitled'} (conflict copy)`, created_at: now, updated_at: now, deleted: 0 },
-    1,
-    0,
-  );
+  const copy = { ...older, title: `${older.title || 'Untitled'} (conflict copy)`, created_at: now, updated_at: now, deleted: 0 };
+  // Ignore repeats rather than overwriting a previously edited or deleted conflict copy.
+  await writeRow({ ...copy, id: `conflict-${digest(local.id)}-${fingerprint(copy)}` }, 1, 0, null, true);
   return 'conflict';
 }
 
-function sameWords(local: NoteRow, r: Record<string, Value>) {
-  return local.title === (r.title ?? '') && local.body === (r.body ?? '') && local.items === (r.items ?? '[]')
-    && (local.cipher ?? null) === (r.cipher ?? null) && local.kind === r.kind && !!local.deleted === !!r.deleted;
+function sameWords(local: NoteRow, remote: NoteRow) {
+  return local.title === remote.title && local.body === remote.body && local.items === remote.items
+    && local.cipher === remote.cipher && local.kind === remote.kind && local.locked === remote.locked
+    && !!local.deleted === !!remote.deleted;
 }
+
+function payload(row: NoteRow) {
+  return JSON.stringify([row.title, row.body, row.items, row.cipher, row.kind, row.locked,
+    row.format, row.color, row.labels, row.status, row.pinned, row.date_at, !!row.deleted]);
+}
+const samePayload = (a: NoteRow, b: NoteRow) => payload(a) === payload(b);
+const digest = (value: string) => bytesToHex(sha256(utf8ToBytes(value)));
+const fingerprint = (row: NoteRow) => digest(payload(row));
 
 // Server row -> local row shape (older app versions don't send the newer columns)
 function rowFromRemote(r: Record<string, Value>): NoteRow {
@@ -339,19 +379,21 @@ function rowFromRemote(r: Record<string, Value>): NoteRow {
   };
 }
 
-async function writeRemote(r: Record<string, Value>, dirty: 0 | 1) {
-  await writeRow(rowFromRemote(r), dirty, 0);
+async function writeRemote(r: Record<string, Value>) {
+  const row = rowFromRemote(r);
+  await writeRow(row, 0, 0, row.updated_at);
 }
 
-async function writeRow(row: NoteRow, dirty: 0 | 1, seen: 0 | 1) {
+async function writeRow(row: NoteRow, dirty: 0 | 1, seen: 0 | 1, base: number | null, insertOnly = false) {
   const db = await getDb();
   const n = toNote(row);
   const search = row.deleted ? '' : foldForSearch(`${n.title}\n${n.locked ? '' : [n.body, ...n.items.map((i) => i.text)].join('\n')}`);
   await db.runAsync(
-    `INSERT INTO notes (${NOTE_COLS.join(', ')}, search, dirty, seen) VALUES (${NOTE_COLS.map(() => '?').join(', ')}, ?, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET ${NOTE_COLS.filter((c) => c !== 'id').map((c) => `${c} = excluded.${c}`).join(', ')},
-       search = excluded.search, dirty = excluded.dirty, seen = excluded.seen`,
-    [...NOTE_COLS.map((c) => (row as unknown as Record<string, Value>)[c] ?? null), search, dirty, seen],
+    `INSERT INTO notes (${NOTE_COLS.join(', ')}, search, dirty, seen, sync_base_at)
+     VALUES (${NOTE_COLS.map(() => '?').join(', ')}, ?, ?, ?, ?)
+     ON CONFLICT(id) ${insertOnly ? 'DO NOTHING' : `DO UPDATE SET ${NOTE_COLS.slice(1).map((c) => `${c} = excluded.${c}`).join(', ')},
+       search = excluded.search, dirty = excluded.dirty, seen = excluded.seen, sync_base_at = excluded.sync_base_at`}`,
+    [...NOTE_COLS.map((c) => (row as unknown as Record<string, Value>)[c] ?? null), search, dirty, seen, base],
   );
 }
 
