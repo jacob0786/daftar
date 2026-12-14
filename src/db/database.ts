@@ -200,6 +200,16 @@ export async function labelCounts(status: NoteStatus): Promise<Map<string, numbe
   return new Map(rows.map((r) => [r.id, r.n]));
 }
 
+// Tags most recently put on a note (newest first), for the tag picker's "Recent" group
+export async function recentLabelIds(limit = 5): Promise<string[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{ id: string }>(
+    'SELECT j.value AS id, MAX(notes.updated_at) AS at FROM notes, json_each(notes.labels) j WHERE deleted = 0 GROUP BY j.value ORDER BY at DESC LIMIT ?',
+    [limit],
+  );
+  return rows.map((r) => r.id);
+}
+
 // Custom names for the 9 colours, e.g. Green = "Study". Synced across devices.
 export async function getColorNames(): Promise<(string | null)[]> {
   const raw = await getMeta('color.names');

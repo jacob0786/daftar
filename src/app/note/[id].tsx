@@ -318,16 +318,16 @@ export default function NoteScreen() {
     ...(!note.locked ? [{ icon: 'share-variant-outline' as IconName, label: 'Share', onPress: share }] : []),
     ...(note.status === 'active'
       ? [
-          { icon: 'archive-arrow-down-outline' as IconName, label: 'Archive', onPress: () => moveTo('archived') },
+          { icon: 'archive-arrow-down-outline' as IconName, label: 'Archive', onPress: () => moveTo('archived'), divider: true },
           { icon: 'delete-outline' as IconName, label: 'Move to trash', onPress: () => moveTo('trash'), tone: 'danger' as const },
         ]
       : note.status === 'archived'
         ? [
-            { icon: 'archive-arrow-up-outline' as IconName, label: 'Unarchive', onPress: () => moveTo('active') },
+            { icon: 'archive-arrow-up-outline' as IconName, label: 'Unarchive', onPress: () => moveTo('active'), divider: true },
             { icon: 'delete-outline' as IconName, label: 'Move to trash', onPress: () => moveTo('trash'), tone: 'danger' as const },
           ]
         : [
-            { icon: 'restore' as IconName, label: 'Restore', onPress: () => moveTo('active') },
+            { icon: 'restore' as IconName, label: 'Restore', onPress: () => moveTo('active'), divider: true },
             { icon: 'delete-forever-outline' as IconName, label: 'Delete forever', onPress: () => { setSheet(false); setConfirmDelete(true); }, tone: 'danger' as const },
           ]),
   ];

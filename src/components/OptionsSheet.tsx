@@ -1,14 +1,14 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { saveLabel } from '@/db/database';
 import type { ColorIndex, Label, Note } from '@/db/types';
 import { COLOR_NAMES, space, type, useTheme } from '@/theme';
-import { PromptDialog } from './Dialog';
 import { Icon, type IconName } from './Icon';
+import { TagPicker } from './TagPicker';
 
-export type SheetAction = { icon: IconName; label: string; onPress: () => void; tone?: 'danger' };
+// divider: draw a line above this action (used to set Archive and Trash apart at the bottom)
+export type SheetAction = { icon: IconName; label: string; onPress: () => void; tone?: 'danger'; divider?: boolean };
 
 type Props = {
   visible: boolean;
@@ -21,21 +21,42 @@ type Props = {
   onDismiss: () => void;
 };
 
-// Bottom sheet: tags (one colour tag + any topic tags), and note actions
+// "2 tags · Travel, Recipes"
+function tagSummary(note: Note, labels: Label[]) {
+  const names = note.labels.map((id) => labels.find((l) => l.id === id)?.name).filter((n): n is string => !!n);
+  if (!names.length) return 'No tags';
+  return `${names.length} ${names.length === 1 ? 'tag' : 'tags'} · ${names.join(', ')}`;
+}
+
+// Bottom sheet: the everyday actions first, then the colour tag and topic tags, then archive and trash.
+// Topic tags live in their own picker so the sheet fits on screen however many tags there are.
 export function OptionsSheet({ visible, note, labels, colorNames, actions, onColor, onToggleLabel, onDismiss }: Props) {
   const { c, ink } = useTheme();
   const insets = useSafeAreaInsets();
-  const [newLabel, setNewLabel] = useState(false);
+  const [picker, setPicker] = useState(false);
+  const split = actions.findIndex((a) => a.divider);
+  const top = split < 0 ? actions : actions.slice(0, split);
+  const bottom = split < 0 ? [] : actions.slice(split);
+
+  const action = (a: SheetAction) => (
+    <Pressable key={a.label} onPress={a.onPress} android_ripple={{ color: c.rule }} accessibilityRole="button" style={styles.action}>
+      <Icon name={a.icon} color={a.tone === 'danger' ? c.danger : c.inkMuted} />
+      <Text style={[type.body, { color: a.tone === 'danger' ? c.danger : c.ink }]}>{a.label}</Text>
+    </Pressable>
+  );
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onDismiss} statusBarTranslucent>
       <Pressable style={[StyleSheet.absoluteFill, { backgroundColor: c.scrim }]} onPress={onDismiss} accessibilityLabel="Close options" />
-      <View style={[styles.sheet, { backgroundColor: c.ground, paddingBottom: insets.bottom + space(4) }]}>
+      <View style={[styles.sheet, { backgroundColor: c.ground, paddingBottom: insets.bottom + space(2) }]}>
         <View style={[styles.handle, { backgroundColor: c.ruleStrong }]} />
         <ScrollView>
-          {/* One place for tags. Colour tags (pick one) set the note's colour; topic tags (pick any) group it. */}
-          <Text style={[type.labelSmall, styles.heading, { color: c.inkMuted }]}>COLOUR TAG</Text>
-          <View style={styles.labels}>
+          {top.map(action)}
+
+          <View style={[styles.divider, { backgroundColor: c.rule }]} />
+
+          {/* Colour tag (pick one): one swipeable row */}
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.colours} accessibilityLabel="Colour tag">
             {COLOR_NAMES.map((name, i) => {
               const on = note.color === i;
               return (
@@ -44,69 +65,46 @@ export function OptionsSheet({ visible, note, labels, colorNames, actions, onCol
                   onPress={() => onColor(on ? null : (i as ColorIndex))}
                   accessibilityRole="radio"
                   accessibilityState={{ selected: on }}
-                  style={[styles.labelChip, on ? { backgroundColor: c.primaryContainer, borderColor: c.primaryContainer } : { borderColor: c.ruleStrong }]}>
+                  style={[styles.chip, on ? { backgroundColor: c.primaryContainer, borderColor: c.primaryContainer } : { borderColor: c.ruleStrong }]}>
                   <View style={[styles.tagDot, { backgroundColor: ink(i as ColorIndex), borderColor: c.ruleStrong }]} />
                   <Text style={[type.label, { color: on ? c.onPrimaryContainer : c.ink }]}>{colorNames[i] ?? name}</Text>
                   {on ? <Icon name="check" size={16} color={c.onPrimaryContainer} /> : null}
                 </Pressable>
               );
             })}
-          </View>
+          </ScrollView>
 
-          <Text style={[type.labelSmall, styles.heading, { color: c.inkMuted }]}>TAGS</Text>
-          <View style={styles.labels}>
-            {labels.map((l) => {
-              const on = note.labels.includes(l.id);
-              return (
-                <Pressable
-                  key={l.id}
-                  onPress={() => onToggleLabel(l.id)}
-                  accessibilityRole="checkbox"
-                  accessibilityState={{ checked: on }}
-                  style={[styles.labelChip, on ? { backgroundColor: c.primaryContainer, borderColor: c.primaryContainer } : { borderColor: c.ruleStrong }]}>
-                  <Icon name={on ? 'check' : 'tag-outline'} size={16} color={on ? c.onPrimaryContainer : c.inkMuted} />
-                  <Text style={[type.label, { color: on ? c.onPrimaryContainer : c.ink }]}>{l.name}</Text>
-                </Pressable>
-              );
-            })}
-            <Pressable onPress={() => setNewLabel(true)} accessibilityRole="button" style={[styles.labelChip, { borderColor: c.ruleStrong, borderStyle: 'dashed' }]}>
-              <Icon name="plus" size={16} color={c.primary} />
-              <Text style={[type.label, { color: c.primary }]}>New tag</Text>
-            </Pressable>
-          </View>
+          {/* Topic tags (pick any): a summary row that opens the tag picker */}
+          <Pressable onPress={() => setPicker(true)} android_ripple={{ color: c.rule }} accessibilityRole="button" accessibilityHint="Opens the tag list" style={styles.action}>
+            <Icon name="tag-outline" color={c.inkMuted} />
+            <View style={styles.tagText}>
+              <Text style={[type.body, { color: c.ink }]}>Tags</Text>
+              <Text style={[type.bodySmall, { color: c.inkMuted }]} numberOfLines={1}>{tagSummary(note, labels)}</Text>
+            </View>
+            <Icon name="chevron-right" color={c.inkMuted} />
+          </Pressable>
 
-          <View style={[styles.divider, { backgroundColor: c.rule }]} />
-          {actions.map((a) => (
-            <Pressable key={a.label} onPress={a.onPress} android_ripple={{ color: c.rule }} accessibilityRole="button" style={styles.action}>
-              <Icon name={a.icon} color={a.tone === 'danger' ? c.danger : c.inkMuted} />
-              <Text style={[type.body, { color: a.tone === 'danger' ? c.danger : c.ink }]}>{a.label}</Text>
-            </Pressable>
+          {bottom.map((a, i) => (
+            <Fragment key={a.label}>
+              {i === 0 ? <View style={[styles.divider, { backgroundColor: c.rule }]} /> : null}
+              {action(a)}
+            </Fragment>
           ))}
         </ScrollView>
       </View>
 
-      <PromptDialog
-        visible={newLabel}
-        title="New tag"
-        placeholder="e.g. Tajwid, Shopping"
-        confirm="Add"
-        onDismiss={() => setNewLabel(false)}
-        onSubmit={async (v) => {
-          setNewLabel(false);
-          if (v.trim()) onToggleLabel(await saveLabel(v));
-        }}
-      />
+      <TagPicker visible={picker} labels={labels} selected={note.labels} onToggle={onToggleLabel} onDismiss={() => setPicker(false)} />
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
-  sheet: { position: 'absolute', left: 0, right: 0, bottom: 0, maxHeight: '80%', borderTopLeftRadius: 28, borderTopRightRadius: 28, paddingTop: space(2) },
+  sheet: { position: 'absolute', left: 0, right: 0, bottom: 0, maxHeight: '85%', borderTopLeftRadius: 28, borderTopRightRadius: 28, paddingTop: space(2) },
   handle: { alignSelf: 'center', width: 32, height: 4, borderRadius: 2, marginVertical: space(2) },
-  heading: { paddingHorizontal: space(6), paddingTop: space(4), paddingBottom: space(2), letterSpacing: 0.8 },
-  labels: { flexDirection: 'row', flexWrap: 'wrap', gap: space(2), paddingHorizontal: space(6) },
+  colours: { gap: space(2), paddingHorizontal: space(6), paddingVertical: space(2) },
   tagDot: { width: 14, height: 14, borderRadius: 4, borderWidth: StyleSheet.hairlineWidth },
-  labelChip: { height: 32, borderRadius: 8, borderWidth: 1, paddingHorizontal: space(3), flexDirection: 'row', alignItems: 'center', gap: space(1.5) },
-  divider: { height: StyleSheet.hairlineWidth, marginTop: space(5), marginBottom: space(1) },
-  action: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: space(4), paddingHorizontal: space(6) },
+  chip: { height: 32, borderRadius: 8, borderWidth: 1, paddingHorizontal: space(3), flexDirection: 'row', alignItems: 'center', gap: space(1.5) },
+  divider: { height: StyleSheet.hairlineWidth, marginVertical: space(1) },
+  action: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: space(4), paddingHorizontal: space(6) },
+  tagText: { flex: 1, paddingVertical: space(1.5) },
 });
