@@ -146,13 +146,16 @@ async function doSync(): Promise<SyncResult> {
   let conflicts = 0;
   const since = Number((await getMeta('sync.cursor')) ?? '0');
   let cursor = since;
+  // Several rows can have the same server-millisecond timestamp. Continue
+  // from the last id within that timestamp rather than skipping the rest.
+  let cursorId: string | null = null;
   // On a device's very first sync, an existing synced lock beats one just set up here (see below)
   const firstSync = !(await getMeta('sync.last'));
   const lockedHere = await lockedNoteCount();
   const checkBefore = await getMeta('vault.check');
   for (;;) {
     const [rows, lbls, mts] = await pipeline(creds, [
-      { sql: `SELECT ${NOTE_COLS.join(', ')}, synced_at FROM notes WHERE synced_at > ? ORDER BY synced_at LIMIT 300`, args: [cursor] },
+      { sql: `SELECT ${NOTE_COLS.join(', ')}, synced_at FROM notes WHERE (synced_at, id) > (?, ?) ORDER BY synced_at, id LIMIT 300`, args: [cursor, cursorId] },
       { sql: 'SELECT id, name, updated_at, deleted, synced_at FROM labels WHERE synced_at > ?', args: [since] },
       { sql: 'SELECT key, value, updated_at, synced_at FROM meta WHERE synced_at > ?', args: [since] },
     ]);
@@ -195,7 +198,10 @@ async function doSync(): Promise<SyncResult> {
         }
       }
     });
-    if (rows.length) cursor = Number(rows[rows.length - 1].synced_at);
+    if (rows.length) {
+      cursor = Number(rows[rows.length - 1].synced_at);
+      cursorId = rows[rows.length - 1].id as string;
+    }
     if (rows.length < 300) break;
   }
 

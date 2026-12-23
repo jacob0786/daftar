@@ -177,3 +177,23 @@ test('upgrading a v2 database preserves every existing note and conflict copy', 
     ['unsynced', 'Unsent changes', 1, null],
   ]);
 });
+
+test('initial sync fetches every note when a batch shares one server timestamp', async () => {
+  const syncedAt = 10000;
+  remote.exec('BEGIN');
+  for (let i = 0; i < 601; i++) note(remote, { id: `bulk-${String(i).padStart(4, '0')}`, synced_at: syncedAt });
+  remote.exec('COMMIT');
+  assert.equal((await syncNow()).pulled, 601);
+  assert.equal(all(local).length, 601);
+  assert.equal((await syncNow()).pulled, 0);
+  assert.equal(all(local).length, 601);
+});
+
+test('pulls later timestamps after a full page and a timestamp tie', async () => {
+  remote.exec('BEGIN');
+  for (let i = 0; i < 305; i++) note(remote, { id: `bulk-${String(i).padStart(4, '0')}`, synced_at: i < 299 ? 10000 : i < 303 ? 10001 : 16000 });
+  remote.exec('COMMIT');
+  assert.equal((await syncNow()).pulled, 305);
+  assert.equal(all(local).length, 305);
+  assert.equal((await syncNow()).pulled, 0);
+});
