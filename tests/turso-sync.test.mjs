@@ -9,6 +9,7 @@ import { beforeEach, test } from 'node:test';
 const local = new DatabaseSync(':memory:');
 let remote;
 let beforePush;
+let legacyPaging;
 const binding = (x) => x == null ? { type: 'null' } :
   typeof x === 'number' ? { type: 'integer', value: String(x) } : { type: 'text', value: x };
 
@@ -59,6 +60,7 @@ beforeEach(async () => {
   remote?.close();
   remote = new DatabaseSync(':memory:');
   beforePush = undefined;
+  legacyPaging = false;
   globalThis.fetch = async (_url, opts) => {
     const results = JSON.parse(opts.body).requests.map(({ type, stmt }) => {
       if (type === 'close') return { type: 'ok' };
@@ -68,8 +70,13 @@ beforeEach(async () => {
           beforePush = undefined;
           callback();
         }
-        const query = remote.prepare(stmt.sql);
-        const args = (stmt.args ?? []).map(({ type, value }) => type === 'null' ? null : type === 'integer' ? Number(value) : value);
+        // Emulate the original pre-#5 SELECT in one upgrade fixture only.
+        const oldPage = legacyPaging && stmt.sql.includes('FROM notes WHERE (synced_at, id)');
+        const sql = oldPage
+          ? stmt.sql.replace('(synced_at, id) > (?, ?) ORDER BY synced_at, id', 'synced_at > ? ORDER BY synced_at')
+          : stmt.sql;
+        const query = remote.prepare(sql);
+        const args = (oldPage ? stmt.args.slice(0, 1) : stmt.args ?? []).map(({ type, value }) => type === 'null' ? null : type === 'integer' ? Number(value) : value);
         const cols = query.columns().map(({ name }) => ({ name }));
         const rows = cols.length ? query.all(...args).map(row => cols.map(({ name }) => binding(row[name]))) : [];
         const affected_row_count = cols.length ? 0 : Number(query.run(...args).changes);
@@ -196,4 +203,110 @@ test('pulls later timestamps after a full page and a timestamp tie', async () =>
   assert.equal((await syncNow()).pulled, 305);
   assert.equal(all(local).length, 305);
   assert.equal((await syncNow()).pulled, 0);
+});
+
+
+// A test-only proof of the proposed two-step recovery. The application does not
+// yet expose or run these functions. The inventory selects no note content.
+function inventoryMissing() {
+  const ids = new Set(local.prepare('SELECT id FROM notes').all().map(r => r.id));
+  const candidates = [];
+  let missingDeleted = 0, missingLocked = 0;
+  let after = null;
+  for (;;) {
+    const rows = after === null
+      ? remote.prepare('SELECT id, updated_at, deleted, locked FROM notes ORDER BY id LIMIT 300').all()
+      : remote.prepare('SELECT id, updated_at, deleted, locked FROM notes WHERE id > ? ORDER BY id LIMIT 300').all(after);
+    for (const row of rows) {
+      if (ids.has(row.id)) continue;
+      if (row.deleted) missingDeleted++;
+      else if (row.locked) missingLocked++;
+      else candidates.push({id: row.id, updated_at: row.updated_at});
+    }
+    if (rows.length < 300) break;
+    after = rows.at(-1).id;
+  }
+  return {counts: {recoverable: candidates.length, missingDeleted, missingLocked}, candidates};
+}
+
+// The recovery step is separately confirmed and uses a fresh, exact version
+// check. Existing local notes (even dirty/deleted) are never updated.
+function restoreMissing(candidates, limit = candidates.length) {
+  let inserted = 0;
+  for (const candidate of candidates.slice(0, limit)) {
+    const row = remote.prepare('SELECT * FROM notes WHERE id=? AND updated_at=? AND deleted=0 AND locked=0').get(candidate.id, candidate.updated_at);
+    if (!row) continue;
+    const {synced_at: _serverTimestamp, ...fields} = row;
+    const localRow = {...fields, dirty: 0, seen: 0, sync_base_at: row.updated_at, search: row.title.toLowerCase()};
+    const keys = Object.keys(localRow);
+    inserted += Number(local.prepare(`INSERT INTO notes (${keys.join(',')}) VALUES (${keys.map(()=>'?').join(',')}) ON CONFLICT(id) DO NOTHING`).run(...Object.values(localRow)).changes);
+  }
+  return inserted;
+}
+
+test('legacy timestamp pagination can leave a historical gap after upgrading; test-only recovery preserves local changes', async () => {
+  for (let i=0; i<601; i++) note(remote, {id: 'bulk-'+String(i).padStart(4,'0'), synced_at:10000, deleted: i===10 || i===350 ? 1 : 0, locked: i===351 ? 1 : 0, cipher: i===351 ? 'synthetic ciphertext' : null});
+  note(remote,{id:'later',synced_at:20000});
+  legacyPaging = true;
+  await syncNow();
+  legacyPaging = false;
+  assert.equal(all(local).length,301);
+  assert.equal(local.prepare("SELECT value FROM meta WHERE key='sync.cursor'").get().value,'15000');
+  assert.equal(local.prepare("SELECT deleted FROM notes WHERE id='bulk-0010'").get().deleted,1);
+
+  note(local,{id:'local-only',body:'Never uploaded draft',updated_at:30,dirty:1,sync_base_at:null});
+  note(local,{id:'later',body:'Local edit',updated_at:30,dirty:1,sync_base_at:10});
+  note(remote,{id:'later',body:'Independent edit',updated_at:20,synced_at:30000});
+  for (let i=0;i<301;i++) note(remote,{id:'recent-'+String(i).padStart(4,'0'),synced_at:30000});
+  const realFetch=globalThis.fetch;
+  let pulls=0;
+  globalThis.fetch=async (...args)=>{
+    const sql=JSON.parse(args[1].body).requests[0].stmt?.sql||'';
+    if(sql.includes('FROM notes WHERE (synced_at, id)') && ++pulls===2) throw Error('synthetic interrupted connection');
+    return realFetch(...args);
+  };
+  await assert.rejects(syncNow(),/Couldn't reach Turso/);
+  assert.equal(local.prepare("SELECT value FROM meta WHERE key='sync.cursor'").get().value,'15000');
+  assert.equal(local.prepare("SELECT dirty FROM notes WHERE id='local-only'").get().dirty,1);
+  assert.equal(remote.prepare("SELECT COUNT(*) AS n FROM notes WHERE id='local-only'").get().n,0);
+  globalThis.fetch=realFetch;
+  await syncNow();
+  assert.equal(remote.prepare("SELECT body FROM notes WHERE id='local-only'").get().body,'Never uploaded draft');
+  assert.equal(remote.prepare("SELECT body FROM notes WHERE id='later'").get().body,'Local edit');
+  assert.deepEqual(copies(local).map(x=>x.body),['Independent edit']);
+  assert.equal(copies(remote).length,1);
+  assert.equal((await syncNow()).conflicts,0);
+
+  // The prior gap remains when the patched client uses its saved cursor.
+  // Again leave a dirty edit and local tombstone before the recovery preview.
+  local.prepare("UPDATE notes SET body='Unsynced follow-up', dirty=1, updated_at=40 WHERE id='later'").run();
+  local.prepare("UPDATE notes SET deleted=1, dirty=1, updated_at=40 WHERE id='bulk-0011'").run();
+  const beforeLocal=all(local), beforeRemote=all(remote);
+  const beforeMeta=local.prepare('SELECT * FROM meta ORDER BY key').all();
+  const preview=inventoryMissing();
+  assert.deepEqual(preview.counts,{recoverable:299,missingDeleted:1,missingLocked:1});
+  assert.deepEqual(all(local),beforeLocal);
+  assert.deepEqual(all(remote),beforeRemote);
+
+  // One candidate is edited remotely, one deleted, and another created locally
+  // after the preview. An interrupted recovery must not overwrite existing rows.
+  const [changed,deleted,created] = preview.candidates;
+  remote.prepare("UPDATE notes SET body='Changed after preview', updated_at=11 WHERE id=?").run(changed.id);
+  remote.prepare("UPDATE notes SET deleted=1, updated_at=11 WHERE id=?").run(deleted.id);
+  note(local,{id:created.id,body:'New unsynced local note',updated_at:40,dirty:1,sync_base_at:null});
+  const existingRows=all(local);
+  const expectedRemote=all(remote);
+  assert.equal(restoreMissing(preview.candidates,10),7);
+  assert.equal(restoreMissing(preview.candidates),289);
+  assert.equal(restoreMissing(preview.candidates),0);
+  for (const row of existingRows) assert.deepEqual(local.prepare('SELECT * FROM notes WHERE id=?').get(row.id),row);
+  assert.deepEqual(all(remote),expectedRemote);
+  assert.deepEqual(local.prepare('SELECT * FROM meta ORDER BY key').all(),beforeMeta);
+  assert.deepEqual(inventoryMissing().counts,{recoverable:1,missingDeleted:2,missingLocked:1});
+  assert.equal(restoreMissing(inventoryMissing().candidates),1);
+  assert.deepEqual(inventoryMissing().counts,{recoverable:0,missingDeleted:2,missingLocked:1});
+  assert.equal(local.prepare('SELECT deleted FROM notes WHERE id=?').get('bulk-0010').deleted,1);
+  assert.equal(local.prepare("SELECT body FROM notes WHERE id=?").get(created.id).body,'New unsynced local note');
+  assert.deepEqual(all(remote),expectedRemote);
+  assert.deepEqual(local.prepare('SELECT * FROM meta ORDER BY key').all(),beforeMeta);
 });
